@@ -2,7 +2,7 @@ import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { Layout } from '../components/Layout';
 import { PilotCareer } from '../components/PilotCareer';
-import { fetchCareer } from '../lib/api';
+import { fetchCareer, shareUrl } from '../lib/api';
 import { useDocumentSeo } from '../lib/seo';
 
 function storyBackUrl(value: string | null): string {
@@ -36,7 +36,10 @@ export function PilotCareerPage() {
   useDocumentSeo({
     title: data ? `${data.displayName} · AeroJudge` : 'Pilot · AeroJudge',
     description: data ? `${data.displayName} — paragliding accuracy on AeroJudge.` : undefined,
-    url: typeof window !== 'undefined' ? window.location.href.split('?')[0] : undefined,
+    url:
+      data?.aeroJudgeId && typeof window !== 'undefined'
+        ? shareUrl(`/pilots/${encodeURIComponent(data.aeroJudgeId)}`)
+        : undefined,
     image: data?.photoUrl ?? undefined,
     noIndex: Boolean(error),
   });

@@ -1,7 +1,7 @@
 import { open } from 'node:fs/promises';
 import { env } from '../config/env.js';
 import { prisma } from '../config/prisma.js';
-import { feedItemId, parseFeedRanking, placeLabel } from '@aero-judge/utils';
+import { feedItemId, formatScoreCm, parseFeedRanking, placeLabel } from '@aero-judge/utils';
 import { resolveLocalUploadPath, toAbsoluteAssetUrl } from '../utils/assets.js';
 import { AppError } from '../utils/errors.js';
 import {
@@ -12,7 +12,13 @@ import {
 import { getCompetitionBlog, listCompetitionBlogSummaries } from './blog.service.js';
 import { bullseyeOgImageUrl } from './bullseye-og.js';
 import { rankingOgImageUrl } from './ranking-og.js';
-import { getPublicCareer, getPublicCompetition, getPublicFeedItem } from './public.service.js';
+import {
+  getPublicCareer,
+  getPublicCompetition,
+  getPublicFeedItem,
+  getPublicPilotProfile,
+  type PublicCareer,
+} from './public.service.js';
 
 export type SeoMeta = {
   title: string;
@@ -285,39 +291,190 @@ function parsePublicPage(path: string): PageKind {
   return { kind: 'list' };
 }
 
-async function resolvePilotSeo(aeroJudgeId: string): Promise<SeoMeta> {
-  const siteName = 'AeroJudge';
-  const url = absolutePublicUrl(`/pilots/${encodeURIComponent(aeroJudgeId)}`);
+/**
+ * One indexable URL per person. Alias ids (`AJ-…`, unpadded digits) and
+ * competition bib pages point here when the person has a public AeroJudge id.
+ */
+export function careerCanonicalPath(aeroJudgeId: string): string {
+  return `/pilots/${encodeURIComponent(aeroJudgeId.trim())}`;
+}
+
+export type CareerSeoRecord = {
+  displayName: string;
+  nationalityName?: string | null;
+  competitions: Array<{
+    name: string;
+    startDate: string;
+    venue: string;
+    country: string;
+    rank: number | null;
+    totalScoreCm: number | null;
+  }>;
+  work: Array<{ competitionName: string; role: string }>;
+};
+
+function careerStanding(row: { rank: number | null; totalScoreCm: number | null }): string {
+  const place = row.rank ? placeLabel(row.rank) : '';
+  const score = row.totalScoreCm != null ? `${formatScoreCm(row.totalScoreCm)} cm` : '';
+  return [place, score].filter(Boolean).join(', ');
+}
+
+function careerResultText(row: {
+  rank: number | null;
+  totalScoreCm: number | null;
+  name: string;
+}): string {
+  const standing = careerStanding(row);
+  if (!standing) return '';
+  if (!row.rank) return `${row.name}, ${standing}`;
+  const score = row.totalScoreCm != null ? `, ${formatScoreCm(row.totalScoreCm)} cm` : '';
+  return `${placeLabel(row.rank)} at ${row.name}${score}`;
+}
+
+/** Meta description with the latest scored result, so pilot pages are not one shared sentence. */
+export function careerSeoDescription(career: CareerSeoRecord): string {
+  const who = career.nationalityName?.trim()
+    ? `${career.displayName} (${career.nationalityName.trim()})`
+    : career.displayName;
+  const lead = career.competitions.find((row) => row.rank != null || row.totalScoreCm != null);
+  const result = lead ? careerResultText(lead) : '';
+  const duty = career.work[0]
+    ? `${career.work[0].role} at ${career.work[0].competitionName}`
+    : '';
+  const detail = [result, duty].filter(Boolean).join('. ');
+  const text = detail
+    ? `${who}. ${detail}. Paragliding accuracy on AeroJudge.`
+    : `${who} — paragliding accuracy on AeroJudge.`;
+  return text.slice(0, 300);
+}
+
+function careerDate(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
   try {
-    const career = await getPublicCareer(aeroJudgeId);
-    const description = `${career.displayName} — paragliding accuracy on AeroJudge.`;
-    return {
-      title: `${career.displayName} · AeroJudge`,
+    return date.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+  } catch {
+    return '';
+  }
+}
+
+/** Crawler HTML for a career page. The live app replaces this for browsers. */
+export function renderCareerArticleHtml(career: CareerSeoRecord): string {
+  const parts: string[] = [];
+  const nationality = career.nationalityName?.trim();
+  parts.push(
+    nationality
+      ? `<p>${escapeHtml(career.displayName)} — ${escapeHtml(nationality)}.</p>`
+      : `<p>${escapeHtml(career.displayName)}.</p>`,
+  );
+  if (career.competitions.length > 0) {
+    parts.push('<h2>Competitions</h2>', '<ul>');
+    for (const row of career.competitions) {
+      const detail = [
+        careerStanding(row),
+        [row.venue, row.country].filter(Boolean).join(', '),
+        careerDate(row.startDate),
+      ]
+        .filter(Boolean)
+        .join(' — ');
+      parts.push(`<li>${escapeHtml(row.name)}${detail ? ` — ${escapeHtml(detail)}` : ''}</li>`);
+    }
+    parts.push('</ul>');
+  }
+  if (career.work.length > 0) {
+    parts.push('<h2>Official</h2>', '<ul>');
+    for (const row of career.work) {
+      parts.push(`<li>${escapeHtml(row.role)} — ${escapeHtml(row.competitionName)}</li>`);
+    }
+    parts.push('</ul>');
+  }
+  return parts.join('\n');
+}
+
+function careerSeoRecord(career: PublicCareer): CareerSeoRecord {
+  return {
+    displayName: career.displayName,
+    nationalityName: career.nationality?.name,
+    competitions: career.competitions,
+    work: career.work,
+  };
+}
+
+function careerDocument(career: PublicCareer, requestedUrl: string): SeoMeta {
+  const canonicalId = career.aeroJudgeId?.trim() || '';
+  const url = canonicalId
+    ? absolutePublicUrl(careerCanonicalPath(canonicalId))
+    : requestedUrl;
+  const record = careerSeoRecord(career);
+  const description = careerSeoDescription(record);
+  return {
+    title: `${career.displayName} · AeroJudge`,
+    description,
+    url,
+    shareUrl: requestedUrl,
+    image: career.photoUrl || defaultOgImageUrl(),
+    siteName: 'AeroJudge',
+    type: 'website',
+    articleHtml: renderCareerArticleHtml(record),
+    jsonLd: {
+      '@context': 'https://schema.org',
+      '@type': 'Person',
+      name: career.displayName,
       description,
       url,
-      image: career.photoUrl || defaultOgImageUrl(),
-      siteName,
-      type: 'website',
-      jsonLd: {
-        '@context': 'https://schema.org',
-        '@type': 'Person',
-        name: career.displayName,
-        url,
-        image: career.photoUrl || undefined,
-      },
-    };
+      image: career.photoUrl || undefined,
+      nationality: career.nationality?.name
+        ? { '@type': 'Country', name: career.nationality.name }
+        : undefined,
+    },
+  };
+}
+
+function unpublishedPilot(url: string): SeoMeta {
+  return {
+    title: 'Pilot not found · AeroJudge',
+    description: 'This pilot profile is not published.',
+    url,
+    image: defaultOgImageUrl(),
+    siteName: 'AeroJudge',
+    type: 'website',
+    robots: 'noindex, nofollow',
+  };
+}
+
+async function resolvePilotSeo(aeroJudgeId: string, rawPath: string): Promise<SeoMeta> {
+  const requested = requestedPublicUrl(rawPath);
+  try {
+    const career = await getPublicCareer(aeroJudgeId);
+    return careerDocument(career, requested);
   } catch (error) {
-    if (error instanceof AppError && error.statusCode === 404) {
-      return {
-        title: 'Pilot not found · AeroJudge',
-        description: 'This pilot profile is not published.',
-        url,
-        image: defaultOgImageUrl(),
-        siteName,
-        type: 'website',
-        robots: 'noindex, nofollow',
-      };
-    }
+    if (error instanceof AppError && error.statusCode === 404) return unpublishedPilot(requested);
+    throw error;
+  }
+}
+
+async function resolveCompetitionPilotSeo(
+  rawPath: string,
+  slug: string,
+  pilotNumber: number,
+): Promise<SeoMeta> {
+  const requested = requestedPublicUrl(rawPath);
+  try {
+    const career = await getPublicPilotProfile(slug, pilotNumber);
+    return careerDocument(career, requested);
+  } catch (error) {
+    if (error instanceof AppError && error.statusCode === 404) return unpublishedPilot(requested);
+    throw error;
+  }
+}
+
+async function resolveCompetitionProfileSeo(rawPath: string, aeroJudgeId: string): Promise<SeoMeta> {
+  const requested = requestedPublicUrl(rawPath);
+  try {
+    const career = await getPublicCareer(aeroJudgeId);
+    return careerDocument(career, requested);
+  } catch (error) {
+    if (error instanceof AppError && error.statusCode === 404) return unpublishedPilot(requested);
     throw error;
   }
 }
@@ -629,13 +786,47 @@ export function pilotIdFromPath(path: string): string | null {
   }
 }
 
+/** `/competition/:slug/pilots/:bib` — the same career, opened from a start list. */
+export function competitionPilotFromPath(
+  path: string,
+): { slug: string; pilotNumber: number } | null {
+  const match = path.match(/^\/competition\/([^/]+)\/pilots\/(\d+)$/);
+  if (!match?.[1] || !match[2]) return null;
+  const pilotNumber = Number(match[2]);
+  if (!Number.isInteger(pilotNumber) || pilotNumber <= 0) return null;
+  try {
+    return { slug: decodeURIComponent(match[1]), pilotNumber };
+  } catch {
+    return { slug: match[1], pilotNumber };
+  }
+}
+
+/** `/competition/:slug/profile/:aeroJudgeId` — the same career, opened from the crew list. */
+export function competitionProfileFromPath(
+  path: string,
+): { slug: string; aeroJudgeId: string } | null {
+  const match = path.match(/^\/competition\/([^/]+)\/profile\/([^/]+)$/);
+  if (!match?.[1] || !match[2]) return null;
+  try {
+    return { slug: decodeURIComponent(match[1]), aeroJudgeId: decodeURIComponent(match[2]) };
+  } catch {
+    return { slug: match[1], aeroJudgeId: match[2] };
+  }
+}
+
 export async function resolveSeoMeta(rawPath: string): Promise<SeoMeta> {
   const path = normalizePublicPath(rawPath);
   if (blogSlugFromPath(path)) {
     return resolveBlogSeo(path);
   }
   const pilotId = pilotIdFromPath(path);
-  if (pilotId) return resolvePilotSeo(pilotId);
+  if (pilotId) return resolvePilotSeo(pilotId, rawPath);
+  const competitionPilot = competitionPilotFromPath(path);
+  if (competitionPilot) {
+    return resolveCompetitionPilotSeo(rawPath, competitionPilot.slug, competitionPilot.pilotNumber);
+  }
+  const competitionProfile = competitionProfileFromPath(path);
+  if (competitionProfile) return resolveCompetitionProfileSeo(rawPath, competitionProfile.aeroJudgeId);
   const feedItem = feedItemFromPath(path);
   if (feedItem) return resolveFeedItemSeo(feedItem.slug, feedItem.itemId);
   const page = parsePublicPage(path);
@@ -970,17 +1161,35 @@ export async function buildSitemapXml(): Promise<string> {
       pilotNumber: true,
       updatedAt: true,
       competition: { select: { id: true, publicSlug: true } },
+      person: { select: { aeroJudgeId: true, status: true } },
     },
     orderBy: { updatedAt: 'desc' },
     take: 5000,
   });
+  const careers = new Map<string, string>();
   for (const pilot of publicPilots) {
+    const lastmod = pilot.updatedAt.toISOString();
+    const aeroJudgeId =
+      pilot.person?.status === 'ACTIVE' ? pilot.person.aeroJudgeId.trim() : '';
+    if (aeroJudgeId) {
+      const previous = careers.get(aeroJudgeId);
+      if (!previous || lastmod > previous) careers.set(aeroJudgeId, lastmod);
+      continue;
+    }
     if (pilot.pilotNumber == null) continue;
     const slug = pilot.competition.publicSlug || pilot.competition.id;
     urls.push({
       loc: `${resultsBase}/competition/${slug}/pilots/${pilot.pilotNumber}`,
-      lastmod: pilot.updatedAt.toISOString(),
+      lastmod,
       priority: '0.5',
+      changefreq: 'weekly',
+    });
+  }
+  for (const [aeroJudgeId, lastmod] of careers) {
+    urls.push({
+      loc: `${resultsBase}${careerCanonicalPath(aeroJudgeId)}`,
+      lastmod,
+      priority: '0.6',
       changefreq: 'weekly',
     });
   }

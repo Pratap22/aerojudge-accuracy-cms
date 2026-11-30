@@ -2,7 +2,8 @@ import { Link, useLocation, useParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { Layout } from '../components/Layout';
 import { PilotCareer } from '../components/PilotCareer';
-import { competitionPath, fetchPilotProfile } from '../lib/api';
+import { competitionPath, fetchPilotProfile, shareUrl } from '../lib/api';
+import { useDocumentSeo } from '../lib/seo';
 import { padPilotNumber } from '@aero-judge/utils';
 
 export function PilotProfilePage() {
@@ -17,9 +18,22 @@ export function PilotProfilePage() {
     enabled: Boolean(competitionId) && Number.isInteger(num) && num > 0,
   });
 
+  const selfUrl =
+    typeof window !== 'undefined' ? window.location.href.split('#')[0]?.split('?')[0] : undefined;
+  useDocumentSeo({
+    title: data ? `${data.displayName} · AeroJudge` : 'Pilot · AeroJudge',
+    description: data ? `${data.displayName} — paragliding accuracy on AeroJudge.` : undefined,
+    url:
+      data?.aeroJudgeId && typeof window !== 'undefined'
+        ? shareUrl(`/pilots/${encodeURIComponent(data.aeroJudgeId)}`)
+        : selfUrl,
+    image: data?.photoUrl ?? undefined,
+    noIndex: Boolean(error),
+  });
+
   if (isLoading) {
     return (
-      <Layout>
+      <Layout seo="page">
         <div className="flex min-h-[60vh] items-center justify-center">
           <div className="h-8 w-8 animate-spin rounded-full border-2 border-sky-400 border-t-transparent" />
         </div>
@@ -29,7 +43,7 @@ export function PilotProfilePage() {
 
   if (error || !data) {
     return (
-      <Layout>
+      <Layout seo="page">
         <div className="mx-auto max-w-3xl px-6 py-12 text-center">
           <h1 className="font-display text-3xl text-foreground">Pilot not found</h1>
           <Link
@@ -44,7 +58,7 @@ export function PilotProfilePage() {
   }
 
   return (
-    <Layout>
+    <Layout seo="page">
       <PilotCareer
         career={data}
         highlightCompetitionId={competitionId}

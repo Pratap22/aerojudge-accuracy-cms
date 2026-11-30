@@ -3,10 +3,15 @@ import { blogSlugFromPath } from '../services/blog-article.js';
 import { pilotCareerUrl } from '../services/blog.service.js';
 import {
   buildFeedItemSeo,
+  careerCanonicalPath,
+  careerSeoDescription,
+  competitionPilotFromPath,
+  competitionProfileFromPath,
   feedItemFromPath,
   imageSizeFromHeaders,
   normalizePublicPath,
   pilotIdFromPath,
+  renderCareerArticleHtml,
   renderSeoHtml,
 } from '../services/seo.service.js';
 
@@ -34,6 +39,51 @@ describe('normalizePublicPath', () => {
   it('reads a pilot id from /events/pilots/:id and not from a competition bib page', () => {
     expect(pilotIdFromPath(normalizePublicPath('/events/pilots/001'))).toBe('001');
     expect(pilotIdFromPath(normalizePublicPath('/events/competition/abc/pilots/4'))).toBeNull();
+  });
+
+  it('reads a competition bib or crew profile without treating it as the career url', () => {
+    expect(
+      competitionPilotFromPath(
+        normalizePublicPath(
+          '/events/competition/smac-1st-solang-manali-accuracy-cup/pilots/27',
+        ),
+      ),
+    ).toEqual({ slug: 'smac-1st-solang-manali-accuracy-cup', pilotNumber: 27 });
+    expect(competitionPilotFromPath(normalizePublicPath('/events/competition/cup/pilots'))).toBeNull();
+    expect(
+      competitionProfileFromPath(
+        normalizePublicPath('/events/competition/cup/profile/AJ-KD5NTK'),
+      ),
+    ).toEqual({ slug: 'cup', aeroJudgeId: 'AJ-KD5NTK' });
+    expect(careerCanonicalPath('AJ-KD5NTK')).toBe('/pilots/AJ-KD5NTK');
+    expect(careerCanonicalPath(' 144 ')).toBe('/pilots/144');
+  });
+
+  it('describes a career with the result Google can index', () => {
+    const career = {
+      displayName: 'Ada Lovelace',
+      nationalityName: 'Exampleland',
+      competitions: [
+        {
+          name: 'Spring Open',
+          startDate: '2026-03-12T00:00:00.000Z',
+          venue: 'Solang',
+          country: 'India',
+          rank: 1,
+          totalScoreCm: 42,
+        },
+      ],
+      work: [{ competitionName: 'Spring Open', role: 'Chief judge' }],
+    };
+    expect(careerSeoDescription(career)).toContain('1st at Spring Open, 042 cm');
+    expect(careerSeoDescription(career)).toContain('Chief judge at Spring Open');
+    const html = renderCareerArticleHtml(career);
+    expect(html).toContain('Ada Lovelace — Exampleland');
+    expect(html).toContain('Spring Open — 1st, 042 cm — Solang, India');
+    expect(html).toContain('Chief judge — Spring Open');
+    expect(renderCareerArticleHtml({ ...career, competitions: [], work: [], nationalityName: null })).toBe(
+      '<p>Ada Lovelace.</p>',
+    );
   });
 
   it('builds a pilot career url on the events app, with a return to the story', () => {

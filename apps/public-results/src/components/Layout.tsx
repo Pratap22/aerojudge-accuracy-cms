@@ -6,14 +6,18 @@ import { useRoundsStatus } from '../hooks/useCompetition';
 
 interface LayoutProps {
   children: ReactNode;
-  /** Skip competition-based document SEO (list page uses its own). */
-  seo?: 'competition' | 'none';
+  /**
+   * `competition` sets the competition document tags.
+   * `page` keeps the round-paused banner and lets the page set its own canonical.
+   * `none` skips both.
+   */
+  seo?: 'competition' | 'page' | 'none';
 }
 
 export function Layout({ children, seo = 'competition' }: LayoutProps) {
   const { pausedRound, data: roundsStatus } = useRoundsStatus();
   const pausedRounds = roundsStatus?.rounds ?? [];
-  const showPause = seo === 'competition' && pausedRound;
+  const showPause = seo !== 'none' && pausedRound;
 
   return (
     <div className="flex min-h-screen flex-col bg-background text-foreground">
